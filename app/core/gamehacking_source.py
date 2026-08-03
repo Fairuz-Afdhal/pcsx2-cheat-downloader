@@ -185,6 +185,21 @@ def _parse_pnach_sections(text: str) -> list[PnachSection]:
     return sections
 
 
+def group_sections(sections: list[PnachSection]) -> dict[str, dict[str, list[PnachSection]]]:
+    """Group sections by their gamehacking.org category ('Group\\Cheat Name' -> group,
+    name), then by cheat name, so identically-named alternates (different addresses for
+    different game revisions, etc.) can be shown together as variants instead of as
+    separate flat entries."""
+    groups: dict[str, dict[str, list[PnachSection]]] = {}
+    for section in sections:
+        if "\\" in section.header:
+            group_name, leaf_name = section.header.split("\\", 1)
+        else:
+            group_name, leaf_name = "General", section.header
+        groups.setdefault(group_name, {}).setdefault(leaf_name, []).append(section)
+    return groups
+
+
 def build_pnach(title: str, sections: list[PnachSection]) -> str:
     header = f"// {title}\n// Fetched via gamehacking.org by pcsx2-cheat-downloader\n\n"
     return header + "\n\n".join(section.body for section in sections) + "\n"

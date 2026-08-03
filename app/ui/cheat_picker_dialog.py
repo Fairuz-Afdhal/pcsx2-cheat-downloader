@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -11,8 +12,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSplitter,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -23,11 +25,14 @@ from app.core.gamehacking_source import (
     build_pnach,
     fetch_export,
     filter_results_by_serial,
+    group_sections,
     search_games,
 )
 from app.core.installer import InstallConflict, install_pnach
 from app.core.library_scanner import ScannedGame
 from app.ui.worker import run_in_background
+
+SECTION_DATA_ROLE = Qt.UserRole
 
 
 class CheatPickerDialog(QDialog):
@@ -38,11 +43,10 @@ class CheatPickerDialog(QDialog):
         self._game = game
         self._cheats_folder = cheats_folder
         self._current_export: GHExport | None = None
-        self._section_checkboxes: list[tuple[PnachSection, QCheckBox]] = []
         self._threads = []  # keep background threads alive until they finish
 
         self.setWindowTitle(f"Find cheats: {game.guessed_title}")
-        self.setMinimumSize(820, 600)
+        self.setMinimumSize(860, 620)
 
         layout = QVBoxLayout(self)
 
@@ -70,12 +74,26 @@ class CheatPickerDialog(QDialog):
         sections_layout = QVBoxLayout(sections_panel)
         self.info_label = QLabel("")
         sections_layout.addWidget(self.info_label)
-        self.sections_scroll = QScrollArea()
-        self.sections_scroll.setWidgetResizable(True)
-        self.sections_container = QWidget()
-        self.sections_container_layout = QVBoxLayout(self.sections_container)
-        self.sections_scroll.setWidget(self.sections_container)
-        sections_layout.addWidget(self.sections_scroll)
+
+        tree_btn_row = QHBoxLayout()
+        select_all_btn = QPushButton("All")
+        select_all_btn.clicked.connect(lambda: self._set_all_checked(Qt.Checked))
+        select_none_btn = QPushButton("None")
+        select_none_btn.clicked.connect(lambda: self._set_all_checked(Qt.Unchecked))
+        expand_btn = QPushButton("Expand All")
+        expand_btn.clicked.connect(lambda: self.sections_tree.expandAll())
+        collapse_btn = QPushButton("Collapse All")
+        collapse_btn.clicked.connect(lambda: self.sections_tree.collapseAll())
+        tree_btn_row.addWidget(select_all_btn)
+        tree_btn_row.addWidget(select_none_btn)
+        tree_btn_row.addWidget(expand_btn)
+        tree_btn_row.addWidget(collapse_btn)
+        sections_layout.addLayout(tree_btn_row)
+
+        self.sections_tree = QTreeWidget()
+        self.sections_tree.setHeaderHidden(True)
+        self.sections_tree.itemChanged.connect(self._on_tree_item_changed)
+        sections_layout.addWidget(self.sections_tree)
         splitter.addWidget(sections_panel)
 
         self.preview = QPlainTextEdit()
@@ -83,7 +101,7 @@ class CheatPickerDialog(QDialog):
         self.preview.setPlaceholderText("Selected cheats will be previewed here as pnach…")
         splitter.addWidget(self.preview)
 
-        splitter.setSizes([260, 300, 340])
+        splitter.setSizes([260, 320, 340])
         layout.addWidget(splitter, 1)
 
         self.status_label = QLabel(f"Detected CRC: {game.crc or '(unknown - cannot install without a CRC)'}")
@@ -147,13 +165,31 @@ class CheatPickerDialog(QDialog):
         self._set_busy(False)
         self._current_export = export
         self.info_label.setText(f"Serial: {export.serial or 'unknown'}  |  {len(export.sections)} cheat(s) found")
-        for section in export.sections:
-            checkbox = QCheckBox(section.header)
-            checkbox.setChecked(True)
-            checkbox.stateChanged.connect(self._update_preview)
-            self.sections_container_layout.addWidget(checkbox)
-            self._section_checkboxes.append((section, checkbox))
-        self.sections_container_layout.addStretch()
+
+        self.sections_tree.blockSignals(True)
+        for group_name, leaves in group_sections(export.sections).items():
+            count = sum(len(variants) for variants in leaves.values())
+            group_item = QTreeWidgetItem(self.sections_tree, [f"{group_name}  ({count})"])
+            group_item.setFlags(group_item.flags() | Qt.ItemIsUserCheckable)
+            group_item.setCheckState(0, Qt.Checked)
+            for leaf_name, variants in leaves.items():
+                if len(variants) == 1:
+                    leaf_item = QTreeWidgetItem(group_item, [leaf_name])
+                    leaf_item.setFlags(leaf_item.flags() | Qt.ItemIsUserCheckable)
+                    leaf_item.setCheckState(0, Qt.Checked)
+                    leaf_item.setData(0, SECTION_DATA_ROLE, variants[0])
+                else:
+                    leaf_item = QTreeWidgetItem(group_item, [f"{leaf_name}  ({len(variants)} variants)"])
+                    leaf_item.setFlags(leaf_item.flags() | Qt.ItemIsUserCheckable)
+                    leaf_item.setCheckState(0, Qt.Checked)
+                    for index, variant in enumerate(variants, start=1):
+                        variant_item = QTreeWidgetItem(leaf_item, [f"Variant {index}"])
+                        variant_item.setFlags(variant_item.flags() | Qt.ItemIsUserCheckable)
+                        variant_item.setCheckState(0, Qt.Checked)
+                        variant_item.setData(0, SECTION_DATA_ROLE, variant)
+        self.sections_tree.collapseAll()
+        self.sections_tree.blockSignals(False)
+
         self._update_preview()
         self.status_label.setText(f"{len(export.sections)} cheat(s) found")
 
@@ -164,16 +200,64 @@ class CheatPickerDialog(QDialog):
 
     def _clear_sections_panel(self) -> None:
         self._current_export = None
-        self._section_checkboxes.clear()
-        while self.sections_container_layout.count():
-            child = self.sections_container_layout.takeAt(0)
-            if child.widget():
-                child.widget().deleteLater()
+        self.sections_tree.blockSignals(True)
+        self.sections_tree.clear()
+        self.sections_tree.blockSignals(False)
         self.preview.setPlainText("")
         self.info_label.setText("")
 
+    def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        self.sections_tree.blockSignals(True)
+        state = item.checkState(0)
+        if state != Qt.PartiallyChecked:
+            self._propagate_to_children(item, state)
+        self._propagate_to_ancestors(item.parent())
+        self.sections_tree.blockSignals(False)
+        self._update_preview()
+
+    def _propagate_to_children(self, item: QTreeWidgetItem, state: Qt.CheckState) -> None:
+        for i in range(item.childCount()):
+            child = item.child(i)
+            child.setCheckState(0, state)
+            self._propagate_to_children(child, state)
+
+    def _propagate_to_ancestors(self, item: QTreeWidgetItem | None) -> None:
+        while item is not None:
+            states = {item.child(i).checkState(0) for i in range(item.childCount())}
+            if states == {Qt.Checked}:
+                item.setCheckState(0, Qt.Checked)
+            elif states == {Qt.Unchecked}:
+                item.setCheckState(0, Qt.Unchecked)
+            else:
+                item.setCheckState(0, Qt.PartiallyChecked)
+            item = item.parent()
+
+    def _set_all_checked(self, state: Qt.CheckState) -> None:
+        self.sections_tree.blockSignals(True)
+        for i in range(self.sections_tree.topLevelItemCount()):
+            top_item = self.sections_tree.topLevelItem(i)
+            top_item.setCheckState(0, state)
+            self._propagate_to_children(top_item, state)
+        self.sections_tree.blockSignals(False)
+        self._update_preview()
+
+    def _iter_leaf_items(self, item: QTreeWidgetItem | None = None):
+        if item is None:
+            for i in range(self.sections_tree.topLevelItemCount()):
+                yield from self._iter_leaf_items(self.sections_tree.topLevelItem(i))
+            return
+        if item.childCount() == 0:
+            yield item
+        else:
+            for i in range(item.childCount()):
+                yield from self._iter_leaf_items(item.child(i))
+
     def _selected_sections(self) -> list[PnachSection]:
-        return [section for section, checkbox in self._section_checkboxes if checkbox.isChecked()]
+        return [
+            item.data(0, SECTION_DATA_ROLE)
+            for item in self._iter_leaf_items()
+            if item.checkState(0) == Qt.Checked
+        ]
 
     def _update_preview(self) -> None:
         selected = self._selected_sections()
