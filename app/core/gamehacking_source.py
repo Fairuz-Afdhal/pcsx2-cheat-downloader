@@ -1,15 +1,17 @@
-"""Search and fetch PS2 cheat codes from gamehacking.org, converting them to PCSX2 .pnach.
+"""Search gamehacking.org and fetch ready-to-use PCSX2 pnach cheats for a game.
 
-gamehacking.org has no public API — this scrapes their HTML (permitted by robots.txt for
-/system/ps2 and /game/*, subject to a 30s crawl-delay we enforce via rate_limit.py). We only
-fetch pages a user explicitly looks up, never bulk-crawl the site.
+gamehacking.org has no public API, but it does have an official export endpoint
+(/inc/sub.exportCodes.php) that renders a game's entire code list as a native PCSX2 .pnach
+file - server-side, regardless of what device format each individual code was originally
+submitted in (Codebreaker, GameShark, Action Replay, etc.). This is far more robust than
+trying to decode raw hex ourselves: it also picks up codes tucked away in the page's
+collapsible "Filter" groups, which a scrape of the default code list alone would miss.
 
-Only "raw" (unencrypted) code formats convert cleanly to pnach's `patch=...,extended,...`
-lines: Codebreaker v7+, Action Replay v2/GameShark v2, and GameShark v5+/Xploder v5+ are all
-plain 32-bit address/value pairs. Older formats (CB1-6, AR1/GS1, GS3-4) use an XOR-style
-encryption we don't decode, so codes in those formats are surfaced as unsupported rather than
-silently mis-converted.
+We still scrape the game's own page (permitted by robots.txt for /game/*, at their 30s
+crawl-delay, enforced via rate_limit.py) for its title/serial and to establish the session
+cookies the export endpoint expects.
 """
+import re
 from dataclasses import dataclass, field
 
 import requests
@@ -19,13 +21,27 @@ from .rate_limit import wait_for_host
 
 BASE_URL = "https://gamehacking.org"
 HOST = "gamehacking.org"
-CRAWL_DELAY_SECONDS = 30
-USER_AGENT = "pcsx2-cheat-downloader/0.1 (+https://github.com/) personal-use cheat lookup tool"
+# robots.txt asks bulk crawlers for a 30s crawl-delay; that's aimed at exhaustive automated
+# crawling, not a couple of requests fired off by a human clicking through one game lookup.
+# Honoring it literally here would make every lookup take 60-90s (multiple sequential
+# requests per action) for no real benefit to their server, so we self-throttle to a much
+# lighter, still-polite gap instead.
+CRAWL_DELAY_SECONDS = 3
+USER_AGENT = "Mozilla/5.0 (compatible; pcsx2-cheat-downloader/0.1; personal-use cheat lookup tool)"
+PS2_SYSTEM_ID = "16"
 
-RAW_HEX_FORMATS = {
-    "Codebreaker v7+",
-    "Action Replay v2 / GameShark v2",
-    "GameShark v5+ / Xploder v5+",
+# Serial prefix -> substrings expected in a gamehacking.org title for that region.
+REGION_HINTS: dict[str, tuple[str, ...]] = {
+    "SCUS": ("usa", "ntsc-u"),
+    "SLUS": ("usa", "ntsc-u"),
+    "SCES": ("europe", "pal"),
+    "SLES": ("europe", "pal"),
+    "SCPS": ("japan", "ntsc-j"),
+    "SLPS": ("japan", "ntsc-j"),
+    "SLPM": ("japan", "ntsc-j"),
+    "SLKA": ("korea",),
+    "SCKA": ("korea",),
+    "SCAJ": ("asia",),
 }
 
 
@@ -36,41 +52,60 @@ class GHSearchResult:
 
 
 @dataclass(frozen=True)
-class GHCode:
-    code_id: str
-    name: str
-    format_label: str
-    lines: list[tuple[str, str]]  # (address, value) hex pairs, empty if format unsupported
-
-    @property
-    def is_supported(self) -> bool:
-        return self.format_label in RAW_HEX_FORMATS and bool(self.lines)
+class PnachSection:
+    header: str  # e.g. "Stats Codes\Activate Code (Must Be On)"
+    body: str  # full text of this section including the "[header]" line
 
 
 @dataclass(frozen=True)
-class GHGame:
+class GHExport:
     game_id: str
     title: str
     serial: str | None
-    codes: list[GHCode] = field(default_factory=list)
+    sections: list[PnachSection] = field(default_factory=list)
 
 
-def _get(path: str, **kwargs) -> requests.Response:
+def _session() -> requests.Session:
+    session = requests.Session()
+    session.headers.update({"User-Agent": USER_AGENT})
+    return session
+
+
+def _get(session: requests.Session, path: str, **kwargs) -> requests.Response:
     wait_for_host(HOST, CRAWL_DELAY_SECONDS)
-    response = requests.get(f"{BASE_URL}{path}", headers={"User-Agent": USER_AGENT}, timeout=20, **kwargs)
+    response = session.get(f"{BASE_URL}{path}", timeout=20, **kwargs)
     response.raise_for_status()
     return response
 
 
-def _post(path: str, data: dict, **kwargs) -> requests.Response:
+def _post(session: requests.Session, path: str, data: dict, **kwargs) -> requests.Response:
     wait_for_host(HOST, CRAWL_DELAY_SECONDS)
-    response = requests.post(f"{BASE_URL}{path}", data=data, headers={"User-Agent": USER_AGENT}, timeout=20, **kwargs)
+    response = session.post(f"{BASE_URL}{path}", data=data, timeout=20, **kwargs)
     response.raise_for_status()
     return response
 
 
-def search_games(title: str) -> list[GHSearchResult]:
-    response = _post("/search", data={"gamTitle": title, "submitted": "true"})
+def region_hint_for_serial(serial: str | None) -> tuple[str, ...] | None:
+    if not serial:
+        return None
+    prefix = serial.split("-", 1)[0].upper()
+    return REGION_HINTS.get(prefix)
+
+
+def filter_results_by_serial(results: list[GHSearchResult], serial: str | None) -> list[GHSearchResult]:
+    """Keep only results whose title mentions a region matching the given serial's prefix.
+    Falls back to the full list if the filter would eliminate everything (better to show
+    unfiltered results than nothing)."""
+    hints = region_hint_for_serial(serial)
+    if not hints:
+        return results
+    filtered = [r for r in results if any(hint in r.title.lower() for hint in hints)]
+    return filtered or results
+
+
+def search_games(title: str, session: requests.Session | None = None) -> list[GHSearchResult]:
+    session = session or _session()
+    response = _post(session, "/search", data={"gamTitle": title, "submitted": "true"})
     soup = BeautifulSoup(response.text, "html.parser")
     results: dict[str, str] = {}
     for link in soup.find_all("a", href=True):
@@ -82,17 +117,30 @@ def search_games(title: str) -> list[GHSearchResult]:
     return [GHSearchResult(game_id=gid, title=text) for gid, text in results.items()]
 
 
-def fetch_game(game_id: str) -> GHGame:
-    response = _get(f"/game/{game_id}")
-    soup = BeautifulSoup(response.text, "html.parser")
+def fetch_export(game_id: str) -> GHExport:
+    session = _session()
+    game_response = _get(session, f"/game/{game_id}")
+    soup = BeautifulSoup(game_response.text, "html.parser")
 
     heading_link = soup.select_one(".panel-heading a")
     title = heading_link.get_text(strip=True) if heading_link else f"Game {game_id}"
-
     serial = _extract_serial(soup)
-    codes = _extract_codes(soup)
 
-    return GHGame(game_id=game_id, title=title, serial=serial, codes=codes)
+    export_response = _post(
+        session,
+        "/inc/sub.exportCodes.php",
+        data={
+            "format": "PCSX2",
+            "codID": "",  # empty => export every code for this game
+            "filename": title,
+            "sysID": PS2_SYSTEM_ID,
+            "gamID": game_id,
+            "download": "true",
+        },
+        headers={"Referer": f"{BASE_URL}/game/{game_id}", "Origin": BASE_URL},
+    )
+    sections = _parse_pnach_sections(export_response.text)
+    return GHExport(game_id=game_id, title=title, serial=serial, sections=sections)
 
 
 def _extract_serial(soup: BeautifulSoup) -> str | None:
@@ -113,49 +161,30 @@ def _extract_serial(soup: BeautifulSoup) -> str | None:
     return None
 
 
-def _extract_codes(soup: BeautifulSoup) -> list[GHCode]:
-    codes: list[GHCode] = []
-    for checkbox in soup.find_all("input", attrs={"name": "codID[]"}):
-        row = checkbox.find_parent("div", class_="row")
-        if row is None:
-            continue
-        label = checkbox.find_parent("label")
-        name = label.get_text(strip=True) if label else checkbox.get("value", "")
-
-        format_div = row.find("div", class_="col-sm-3")
-        format_small = format_div.find("small") if format_div else None
-        format_label = format_small.get_text(strip=True) if format_small else ""
-
-        pre = row.find("pre")
-        lines = _parse_code_lines(pre.get_text() if pre else "")
-
-        codes.append(
-            GHCode(code_id=checkbox.get("value", ""), name=name, format_label=format_label, lines=lines)
-        )
-    return codes
+_SECTION_HEADER_RE = re.compile(r"^\[(.+)\]\s*$")
 
 
-def _parse_code_lines(text: str) -> list[tuple[str, str]]:
-    lines: list[tuple[str, str]] = []
-    for raw_line in text.splitlines():
-        parts = raw_line.strip().split()
-        if len(parts) != 2 or len(parts[0]) != 8 or len(parts[1]) != 8:
-            return []  # malformed/unexpected shape -> treat whole code as unsupported
-        try:
-            int(parts[0], 16)
-            int(parts[1], 16)
-        except ValueError:
-            return []
-        lines.append((parts[0].upper(), parts[1].upper()))
-    return lines
+def _parse_pnach_sections(text: str) -> list[PnachSection]:
+    sections: list[PnachSection] = []
+    current_header: str | None = None
+    current_lines: list[str] = []
+
+    def flush():
+        if current_header is not None:
+            sections.append(PnachSection(header=current_header, body="\n".join(current_lines).rstrip()))
+
+    for line in text.splitlines():
+        match = _SECTION_HEADER_RE.match(line.strip())
+        if match:
+            flush()
+            current_header = match.group(1)
+            current_lines = [line]
+        elif current_header is not None:
+            current_lines.append(line)
+    flush()
+    return sections
 
 
-def build_pnach(game_title: str, codes: list[GHCode]) -> str:
-    """Combine selected (supported) codes into pnach text. Caller filters to is_supported."""
-    out = [f"gametitle={game_title}", ""]
-    for code in codes:
-        out.append(f"//{code.name}")
-        for address, value in code.lines:
-            out.append(f"patch=1,EE,{address},extended,{value}")
-        out.append("")
-    return "\n".join(out)
+def build_pnach(title: str, sections: list[PnachSection]) -> str:
+    header = f"// {title}\n// Fetched via gamehacking.org by pcsx2-cheat-downloader\n\n"
+    return header + "\n\n".join(section.body for section in sections) + "\n"

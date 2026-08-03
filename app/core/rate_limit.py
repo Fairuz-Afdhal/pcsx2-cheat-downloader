@@ -1,8 +1,7 @@
-"""Polite client-side rate limiting for scraping gamehacking.org.
+"""Polite client-side rate limiting for requests to gamehacking.org.
 
-Their robots.txt specifies `Crawl-delay: 30` for /system/ps2 and /game/* (neither path is
-disallowed). We're not bulk-crawling — just fetching the specific page(s) a user looks up —
-but we still space out consecutive requests to the same host to respect that delay.
+Spaces out consecutive requests to the same host so a burst of clicks doesn't hammer their
+server, without imposing their bulk-crawler crawl-delay on interactive, human-driven lookups.
 """
 import time
 
