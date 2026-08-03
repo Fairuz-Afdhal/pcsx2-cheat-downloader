@@ -179,14 +179,17 @@ class CheatPickerDialog(QDialog):
                     leaf_item.setCheckState(0, Qt.Checked)
                     leaf_item.setData(0, SECTION_DATA_ROLE, variants[0])
                 else:
+                    # Only the first variant is enabled by default - the others are kept
+                    # visible (not hidden) in case that one doesn't work for this game copy.
                     leaf_item = QTreeWidgetItem(group_item, [f"{leaf_name}  ({len(variants)} variants)"])
                     leaf_item.setFlags(leaf_item.flags() | Qt.ItemIsUserCheckable)
-                    leaf_item.setCheckState(0, Qt.Checked)
                     for index, variant in enumerate(variants, start=1):
                         variant_item = QTreeWidgetItem(leaf_item, [f"Variant {index}"])
                         variant_item.setFlags(variant_item.flags() | Qt.ItemIsUserCheckable)
-                        variant_item.setCheckState(0, Qt.Checked)
+                        variant_item.setCheckState(0, Qt.Checked if index == 1 else Qt.Unchecked)
                         variant_item.setData(0, SECTION_DATA_ROLE, variant)
+                    self._propagate_to_ancestors(leaf_item)
+            self._propagate_to_ancestors(group_item)
         self.sections_tree.collapseAll()
         self.sections_tree.blockSignals(False)
 
