@@ -21,3 +21,15 @@ def install_pnach(cheats_folder: Path, crc: str, content: str, overwrite: bool =
         target.replace(backup)
     target.write_text(content, encoding="utf-8")
     return target, backup
+
+
+def uninstall_pnach(cheats_folder: Path, crc: str) -> Path | None:
+    """Removes <cheats_folder>/<CRC>.pnach if present, backing it up to <CRC>.pnach.bak
+    first (overwriting any earlier backup) rather than deleting it outright. Returns the
+    backup path, or None if there was no installed file to remove."""
+    target = cheats_folder / f"{crc}.pnach"
+    if not target.exists():
+        return None
+    backup = target.with_suffix(target.suffix + ".bak")
+    target.replace(backup)
+    return backup

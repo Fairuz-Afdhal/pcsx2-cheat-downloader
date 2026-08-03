@@ -40,7 +40,7 @@ DEFAULT_SPLITTER_SIZES = [260, 320, 340]
 class CheatPickerDialog(QDialog):
     """Search gamehacking.org for a scanned game, pick which cheats to keep, install as pnach."""
 
-    def __init__(self, game: ScannedGame, settings: Settings, parent=None):
+    def __init__(self, game: ScannedGame, settings: Settings, gh_cache: dict | None = None, parent=None):
         super().__init__(parent)
         self._game = game
         self._settings = settings
@@ -48,6 +48,7 @@ class CheatPickerDialog(QDialog):
         self._current_export: GHExport | None = None
         self._threads = []  # keep background threads alive until they finish
         self._saved_state = settings.cheat_picker_state.get(game.crc, {}) if game.crc else {}
+        self._gh_cache = gh_cache if gh_cache is not None else {"searches": {}, "exports": {}}
 
         self.setWindowTitle(f"Find cheats: {game.guessed_title}")
         self.setMinimumSize(860, 620)
@@ -173,7 +174,7 @@ class CheatPickerDialog(QDialog):
         serial = self._game.serial
 
         def work():
-            results = search_games(query)
+            results = search_games(query, cache=self._gh_cache)
             return results if show_all else filter_results_by_serial(results, serial)
 
         self._threads.append(run_in_background(self, work, self._on_search_done, self._on_search_failed))
@@ -206,7 +207,9 @@ class CheatPickerDialog(QDialog):
         self._set_busy(True, "Fetching cheats…")
 
         self._threads.append(
-            run_in_background(self, lambda: fetch_export(game_id), self._on_export_done, self._on_export_failed)
+            run_in_background(
+                self, lambda: fetch_export(game_id, cache=self._gh_cache), self._on_export_done, self._on_export_failed
+            )
         )
 
     def _on_export_done(self, export: GHExport) -> None:

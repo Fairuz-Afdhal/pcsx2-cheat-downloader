@@ -103,7 +103,15 @@ def filter_results_by_serial(results: list[GHSearchResult], serial: str | None) 
     return filtered or results
 
 
-def search_games(title: str, session: requests.Session | None = None) -> list[GHSearchResult]:
+def search_games(
+    title: str, session: requests.Session | None = None, cache: dict | None = None
+) -> list[GHSearchResult]:
+    """`cache` (see gamehacking_cache.py) is an opportunistic cache of queries this user has
+    actually run before - not a pre-populated database. A cache hit skips the network call."""
+    cache_key = title.strip().lower()
+    if cache is not None and cache_key in cache.get("searches", {}):
+        return [GHSearchResult(**entry) for entry in cache["searches"][cache_key]]
+
     session = session or _session()
     response = _post(session, "/search", data={"gamTitle": title, "submitted": "true"})
     soup = BeautifulSoup(response.text, "html.parser")
@@ -114,10 +122,22 @@ def search_games(title: str, session: requests.Session | None = None) -> list[GH
             game_id = href.removeprefix("/game/")
             if game_id.isdigit():
                 results.setdefault(game_id, link.get_text(strip=True))
-    return [GHSearchResult(game_id=gid, title=text) for gid, text in results.items()]
+    parsed = [GHSearchResult(game_id=gid, title=text) for gid, text in results.items()]
+
+    if cache is not None:
+        cache.setdefault("searches", {})[cache_key] = [
+            {"game_id": r.game_id, "title": r.title} for r in parsed
+        ]
+    return parsed
 
 
-def fetch_export(game_id: str) -> GHExport:
+def fetch_export(game_id: str, cache: dict | None = None) -> GHExport:
+    """See search_games() re: `cache` - only ever stores games this user actually fetched."""
+    if cache is not None and game_id in cache.get("exports", {}):
+        data = cache["exports"][game_id]
+        sections = [PnachSection(**s) for s in data["sections"]]
+        return GHExport(game_id=game_id, title=data["title"], serial=data["serial"], sections=sections)
+
     session = _session()
     game_response = _get(session, f"/game/{game_id}")
     soup = BeautifulSoup(game_response.text, "html.parser")
@@ -140,7 +160,15 @@ def fetch_export(game_id: str) -> GHExport:
         headers={"Referer": f"{BASE_URL}/game/{game_id}", "Origin": BASE_URL},
     )
     sections = _parse_pnach_sections(export_response.text)
-    return GHExport(game_id=game_id, title=title, serial=serial, sections=sections)
+    export = GHExport(game_id=game_id, title=title, serial=serial, sections=sections)
+
+    if cache is not None:
+        cache.setdefault("exports", {})[game_id] = {
+            "title": export.title,
+            "serial": export.serial,
+            "sections": [{"header": s.header, "body": s.body} for s in export.sections],
+        }
+    return export
 
 
 def _extract_serial(soup: BeautifulSoup) -> str | None:
@@ -198,6 +226,17 @@ def group_sections(sections: list[PnachSection]) -> dict[str, dict[str, list[Pna
             group_name, leaf_name = "General", section.header
         groups.setdefault(group_name, {}).setdefault(leaf_name, []).append(section)
     return groups
+
+
+def default_selected_sections(sections: list[PnachSection]) -> list[PnachSection]:
+    """The same 'only the first variant of a duplicate-named cheat' default the cheat
+    picker dialog applies, as a plain function so batch installs can reuse it without a
+    tree widget."""
+    selected = []
+    for leaves in group_sections(sections).values():
+        for variants in leaves.values():
+            selected.append(variants[0])
+    return selected
 
 
 def build_pnach(title: str, sections: list[PnachSection]) -> str:

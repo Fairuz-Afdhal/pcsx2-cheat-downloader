@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.settings import Settings, library_folders_from_pcsx2_ini
+from app.core.disc_image import find_chdman
 
 
 class SettingsDialog(QDialog):
@@ -50,6 +51,21 @@ class SettingsDialog(QDialog):
         library_btn_row.addWidget(import_btn)
         layout.addLayout(library_btn_row)
 
+        chdman_found = find_chdman(settings.chdman_path)
+        layout.addWidget(
+            QLabel(
+                "chdman (for .chd support): "
+                + (f"found at {chdman_found}" if chdman_found else "not found - browse to it if you have .chd games")
+            )
+        )
+        chdman_row = QHBoxLayout()
+        self.chdman_path_edit = QLineEdit(settings.chdman_path)
+        browse_chdman_btn = QPushButton("Browse…")
+        browse_chdman_btn.clicked.connect(self._browse_chdman)
+        chdman_row.addWidget(self.chdman_path_edit)
+        chdman_row.addWidget(browse_chdman_btn)
+        layout.addLayout(chdman_row)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -59,6 +75,11 @@ class SettingsDialog(QDialog):
         folder = QFileDialog.getExistingDirectory(self, "Select PCSX2 cheats folder", self.cheats_folder_edit.text())
         if folder:
             self.cheats_folder_edit.setText(folder)
+
+    def _browse_chdman(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Select chdman executable", filter="chdman (chdman*)")
+        if path:
+            self.chdman_path_edit.setText(path)
 
     def _add_library_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select game library folder")
@@ -81,4 +102,5 @@ class SettingsDialog(QDialog):
             self._settings,
             cheats_folder=self.cheats_folder_edit.text().strip(),
             library_folders=[self.library_list.item(i).text() for i in range(self.library_list.count())],
+            chdman_path=self.chdman_path_edit.text().strip(),
         )

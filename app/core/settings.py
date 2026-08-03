@@ -115,6 +115,8 @@ class Settings:
     # Per-game (keyed by CRC) remembered cheat-picker state: search text, which gamehacking.org
     # result was picked, and which cheats the user unchecked from the defaults.
     cheat_picker_state: dict = field(default_factory=dict)
+    # Path to chdman.exe, only needed if it isn't already on PATH, for reading .chd images.
+    chdman_path: str = ""
 
     @classmethod
     def load(cls, config_dir: Path | None = None) -> "Settings":
@@ -132,6 +134,7 @@ class Settings:
             main_window_geometry=data.get("main_window_geometry", ""),
             cheat_picker_splitter_sizes=data.get("cheat_picker_splitter_sizes", []),
             cheat_picker_state=data.get("cheat_picker_state", {}),
+            chdman_path=data.get("chdman_path", ""),
         )
 
     def save(self, config_dir: Path | None = None) -> None:
@@ -145,6 +148,7 @@ class Settings:
                     "library_folders": self.library_folders,
                     "main_window_geometry": self.main_window_geometry,
                     "cheat_picker_splitter_sizes": self.cheat_picker_splitter_sizes,
+                    "chdman_path": self.chdman_path,
                     "cheat_picker_state": self.cheat_picker_state,
                 }
             ),
