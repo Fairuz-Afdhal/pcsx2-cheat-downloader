@@ -40,6 +40,38 @@ def cheats_folder_from_pcsx2_ini(ini_path: Path | None = None) -> str:
     return ""
 
 
+def library_folders_from_pcsx2_ini(ini_path: Path | None = None) -> list[str]:
+    """Read [GameList] Paths/RecursivePaths entries from PCSX2.ini - these are the exact
+    folders PCSX2 itself scans for games. PCSX2 serializes repeated keys as multiple lines
+    with the same name, which configparser can't represent, so this parses raw lines."""
+    candidates = [ini_path] if ini_path else _candidate_pcsx2_ini_paths()
+    for candidate in candidates:
+        if not candidate or not candidate.exists():
+            continue
+        try:
+            lines = candidate.read_text(encoding="utf-8").splitlines()
+        except Exception:
+            continue
+
+        folders: list[str] = []
+        in_gamelist_section = False
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                in_gamelist_section = stripped == "[GameList]"
+                continue
+            if not in_gamelist_section or "=" not in stripped:
+                continue
+            key, _, value = stripped.partition("=")
+            if key.strip() in ("Paths", "RecursivePaths"):
+                folder = value.strip()
+                if folder:
+                    folders.append(folder)
+        if folders:
+            return folders
+    return []
+
+
 def guess_default_cheats_folder() -> str:
     """Prefer the folder PCSX2.ini actually points at; fall back to common install paths."""
     from_ini = cheats_folder_from_pcsx2_ini()
@@ -66,7 +98,7 @@ class Settings:
         config_dir = config_dir or default_config_dir()
         path = config_dir / "settings.json"
         if not path.exists():
-            return cls()
+            return cls(library_folders=library_folders_from_pcsx2_ini())
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:

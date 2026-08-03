@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from app.core.settings import Settings
+from app.core.settings import Settings, library_folders_from_pcsx2_ini
 
 
 class SettingsDialog(QDialog):
@@ -41,8 +41,11 @@ class SettingsDialog(QDialog):
         add_folder_btn.clicked.connect(self._add_library_folder)
         remove_folder_btn = QPushButton("Remove selected")
         remove_folder_btn.clicked.connect(self._remove_selected_library_folder)
+        import_btn = QPushButton("Import from PCSX2 Game List")
+        import_btn.clicked.connect(self._import_from_pcsx2)
         library_btn_row.addWidget(add_folder_btn)
         library_btn_row.addWidget(remove_folder_btn)
+        library_btn_row.addWidget(import_btn)
         layout.addLayout(library_btn_row)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -63,6 +66,13 @@ class SettingsDialog(QDialog):
     def _remove_selected_library_folder(self) -> None:
         for item in self.library_list.selectedItems():
             self.library_list.takeItem(self.library_list.row(item))
+
+    def _import_from_pcsx2(self) -> None:
+        existing = {self.library_list.item(i).text() for i in range(self.library_list.count())}
+        for folder in library_folders_from_pcsx2_ini():
+            if folder not in existing:
+                self.library_list.addItem(folder)
+                existing.add(folder)
 
     def result_settings(self) -> Settings:
         return Settings(
