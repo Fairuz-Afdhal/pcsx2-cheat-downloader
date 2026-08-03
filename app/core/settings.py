@@ -1,0 +1,86 @@
+"""Persisted app settings: PCSX2 cheats folder + game library folders."""
+import configparser
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def default_config_dir() -> Path:
+    base = os.environ.get("APPDATA") or Path.home() / ".config"
+    return Path(base) / "PCSX2CheatDownloader"
+
+
+def _candidate_pcsx2_ini_paths() -> list[Path]:
+    paths = [Path.home() / "Documents" / "PCSX2" / "inis" / "PCSX2.ini"]
+    documents = os.environ.get("USERPROFILE")
+    if documents:
+        paths.append(Path(documents) / "Documents" / "PCSX2" / "inis" / "PCSX2.ini")
+    return paths
+
+
+def cheats_folder_from_pcsx2_ini(ini_path: Path | None = None) -> str:
+    """Read the [Folders] Cheats entry from PCSX2.ini and resolve it relative to the
+    ini's data root (the PCSX2 folder containing 'inis'), as PCSX2 itself does."""
+    candidates = [ini_path] if ini_path else _candidate_pcsx2_ini_paths()
+    for candidate in candidates:
+        if not candidate or not candidate.exists():
+            continue
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(candidate, encoding="utf-8")
+            cheats_value = parser.get("Folders", "Cheats", fallback="cheats").strip()
+        except Exception:
+            continue
+        cheats_path = Path(cheats_value)
+        if cheats_path.is_absolute():
+            return str(cheats_path)
+        data_root = candidate.parent.parent  # .../PCSX2/inis/PCSX2.ini -> .../PCSX2
+        return str(data_root / cheats_path)
+    return ""
+
+
+def guess_default_cheats_folder() -> str:
+    """Prefer the folder PCSX2.ini actually points at; fall back to common install paths."""
+    from_ini = cheats_folder_from_pcsx2_ini()
+    if from_ini:
+        return from_ini
+    candidates = [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "PCSX2" / "cheats",
+        Path("C:/Program Files/PCSX2/cheats"),
+        Path("C:/Program Files (x86)/PCSX2/cheats"),
+    ]
+    for candidate in candidates:
+        if candidate.parent.exists():
+            return str(candidate)
+    return ""
+
+
+@dataclass
+class Settings:
+    cheats_folder: str = field(default_factory=guess_default_cheats_folder)
+    library_folders: list[str] = field(default_factory=list)
+
+    @classmethod
+    def load(cls, config_dir: Path | None = None) -> "Settings":
+        config_dir = config_dir or default_config_dir()
+        path = config_dir / "settings.json"
+        if not path.exists():
+            return cls()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return cls()
+        return cls(
+            cheats_folder=data.get("cheats_folder", guess_default_cheats_folder()),
+            library_folders=data.get("library_folders", []),
+        )
+
+    def save(self, config_dir: Path | None = None) -> None:
+        config_dir = config_dir or default_config_dir()
+        config_dir.mkdir(parents=True, exist_ok=True)
+        path = config_dir / "settings.json"
+        path.write_text(
+            json.dumps({"cheats_folder": self.cheats_folder, "library_folders": self.library_folders}),
+            encoding="utf-8",
+        )

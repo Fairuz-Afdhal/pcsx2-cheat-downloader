@@ -1,0 +1,17 @@
+[project]
+name = "pcsx2-cheat-downloader"
+version = "0.1.0"
+description = "Find and install PCSX2 .pnach cheat files for your PS2 game library"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.7",
+    "requests>=2.31",
+    "pycdlib>=1.14",
+    "beautifulsoup4>=4.12",
+]
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6.10"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
