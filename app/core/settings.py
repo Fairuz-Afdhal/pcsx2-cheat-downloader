@@ -112,6 +112,9 @@ class Settings:
     library_folders: list[str] = field(default_factory=list)
     main_window_geometry: str = ""  # base64-encoded QByteArray from QMainWindow.saveGeometry()
     cheat_picker_splitter_sizes: list[int] = field(default_factory=list)
+    # Per-game (keyed by CRC) remembered cheat-picker state: search text, which gamehacking.org
+    # result was picked, and which cheats the user unchecked from the defaults.
+    cheat_picker_state: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, config_dir: Path | None = None) -> "Settings":
@@ -128,6 +131,7 @@ class Settings:
             library_folders=data.get("library_folders", []),
             main_window_geometry=data.get("main_window_geometry", ""),
             cheat_picker_splitter_sizes=data.get("cheat_picker_splitter_sizes", []),
+            cheat_picker_state=data.get("cheat_picker_state", {}),
         )
 
     def save(self, config_dir: Path | None = None) -> None:
@@ -141,6 +145,7 @@ class Settings:
                     "library_folders": self.library_folders,
                     "main_window_geometry": self.main_window_geometry,
                     "cheat_picker_splitter_sizes": self.cheat_picker_splitter_sizes,
+                    "cheat_picker_state": self.cheat_picker_state,
                 }
             ),
             encoding="utf-8",

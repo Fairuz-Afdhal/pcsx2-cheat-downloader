@@ -22,19 +22,38 @@ def guess_title_from_filename(path: Path) -> str:
     return re.sub(r"[._]+", " ", name).strip()
 
 
-def scan_library_folders(folders: list[Path]) -> list[ScannedGame]:
+def scan_library_folders(folders: list[Path], cache: dict | None = None) -> list[ScannedGame]:
+    """Scan for .iso files, reading serial/CRC from each. If `cache` is given (see
+    scan_cache.py), entries whose path/mtime/size are unchanged since the last scan are
+    reused instead of re-reading the ISO, and it's updated in place with fresh entries."""
     games: list[ScannedGame] = []
     for folder in folders:
         if not folder.is_dir():
             continue
         for iso_path in sorted(folder.rglob("*.iso")):
-            info = read_game_info(iso_path)
+            serial, crc = _serial_and_crc(iso_path, cache)
             games.append(
                 ScannedGame(
                     path=iso_path,
                     guessed_title=guess_title_from_filename(iso_path),
-                    serial=info.serial,
-                    crc=info.crc,
+                    serial=serial,
+                    crc=crc,
                 )
             )
     return games
+
+
+def _serial_and_crc(iso_path: Path, cache: dict | None) -> tuple[str | None, str | None]:
+    if cache is None:
+        info = read_game_info(iso_path)
+        return info.serial, info.crc
+
+    key = str(iso_path.resolve())
+    stat = iso_path.stat()
+    cached = cache.get(key)
+    if cached and cached.get("mtime") == stat.st_mtime and cached.get("size") == stat.st_size:
+        return cached.get("serial"), cached.get("crc")
+
+    info = read_game_info(iso_path)
+    cache[key] = {"mtime": stat.st_mtime, "size": stat.st_size, "serial": info.serial, "crc": info.crc}
+    return info.serial, info.crc

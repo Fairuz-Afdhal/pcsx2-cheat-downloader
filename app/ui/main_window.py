@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.library_scanner import ScannedGame, scan_library_folders
+from app.core.scan_cache import load_scan_cache, save_scan_cache
 from app.core.settings import Settings, pcsx2_cheats_enabled
 from app.ui.cheat_picker_dialog import CheatPickerDialog
 from app.ui.settings_dialog import SettingsDialog
@@ -116,7 +117,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "No library folders", "Add a library folder in Settings first.")
             return
         self.statusBar().showMessage("Scanning library…")
-        self._games = scan_library_folders(folders)
+        cache = load_scan_cache()
+        self._games = scan_library_folders(folders, cache)
+        save_scan_cache(cache)
         self._populate_table()
         self._refresh_cheats_enabled_banner()
         self.statusBar().showMessage(f"Found {len(self._games)} game(s)")

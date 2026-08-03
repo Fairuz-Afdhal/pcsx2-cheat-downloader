@@ -47,6 +47,7 @@ class CheatPickerDialog(QDialog):
         self._cheats_folder = Path(settings.cheats_folder)
         self._current_export: GHExport | None = None
         self._threads = []  # keep background threads alive until they finish
+        self._saved_state = settings.cheat_picker_state.get(game.crc, {}) if game.crc else {}
 
         self.setWindowTitle(f"Find cheats: {game.guessed_title}")
         self.setMinimumSize(860, 620)
@@ -54,7 +55,7 @@ class CheatPickerDialog(QDialog):
         layout = QVBoxLayout(self)
 
         search_row = QHBoxLayout()
-        self.search_edit = QLineEdit(game.guessed_title)
+        self.search_edit = QLineEdit(self._saved_state.get("search_text") or game.guessed_title)
         self.search_edit.returnPressed.connect(self._run_search)
         self.search_btn = QPushButton("Search gamehacking.org")
         self.search_btn.clicked.connect(self._run_search)
@@ -138,9 +139,28 @@ class CheatPickerDialog(QDialog):
 
         self._run_search()
 
-    def closeEvent(self, event) -> None:
+    def _persist_state(self) -> None:
         self._settings.cheat_picker_splitter_sizes = self.splitter.sizes()
+        if self._game.crc:
+            self._settings.cheat_picker_state[self._game.crc] = {
+                "search_text": self.search_edit.text().strip(),
+                "selected_game_id": self._current_export.game_id if self._current_export else None,
+                "unchecked_paths": self._collect_unchecked_paths(),
+            }
+
+    def closeEvent(self, event) -> None:
+        # Covers the window's X button / Alt+F4. accept()/reject() (Close button, Escape)
+        # go through QDialog.done() and do NOT trigger closeEvent, so they're handled below.
+        self._persist_state()
         super().closeEvent(event)
+
+    def accept(self) -> None:
+        self._persist_state()
+        super().accept()
+
+    def reject(self) -> None:
+        self._persist_state()
+        super().reject()
 
     def _run_search(self) -> None:
         query = self.search_edit.text().strip()
@@ -160,11 +180,17 @@ class CheatPickerDialog(QDialog):
 
     def _on_search_done(self, results) -> None:
         self._set_busy(False)
-        for result in results:
+        wanted_game_id = self._saved_state.get("selected_game_id")
+        select_row = -1
+        for row, result in enumerate(results):
             item = QListWidgetItem(result.title)
             item.setData(1000, result.game_id)
             self.results_list.addItem(item)
+            if wanted_game_id and result.game_id == wanted_game_id:
+                select_row = row
         self.status_label.setText(f"Found {len(results)} matching game(s)")
+        if select_row >= 0:
+            self.results_list.setCurrentRow(select_row)
 
     def _on_search_failed(self, message: str) -> None:
         self._set_busy(False)
@@ -212,6 +238,10 @@ class CheatPickerDialog(QDialog):
                         variant_item.setData(0, SECTION_DATA_ROLE, variant)
                     self._propagate_to_ancestors(leaf_item)
             self._propagate_to_ancestors(group_item)
+
+        if self._saved_state.get("selected_game_id") == export.game_id:
+            self._apply_unchecked_paths(self._saved_state.get("unchecked_paths", []))
+
         self.sections_tree.collapseAll()
         self.sections_tree.blockSignals(False)
 
@@ -309,6 +339,25 @@ class CheatPickerDialog(QDialog):
             for i in range(item.childCount()):
                 yield from self._iter_leaf_items(item.child(i))
 
+    def _item_path_key(self, item: QTreeWidgetItem) -> list[str]:
+        """Stable-ish identity for a leaf item across re-fetches of the same game: its
+        display text at every level, root to leaf (group name, cheat name, variant)."""
+        parts = []
+        while item is not None:
+            parts.append(item.text(0))
+            item = item.parent()
+        return list(reversed(parts))
+
+    def _collect_unchecked_paths(self) -> list[list[str]]:
+        return [self._item_path_key(item) for item in self._iter_leaf_items() if item.checkState(0) != Qt.Checked]
+
+    def _apply_unchecked_paths(self, paths: list[list[str]]) -> None:
+        path_set = {tuple(p) for p in paths}
+        for item in list(self._iter_leaf_items()):
+            if tuple(self._item_path_key(item)) in path_set:
+                item.setCheckState(0, Qt.Unchecked)
+                self._propagate_to_ancestors(item.parent())
+
     def _selected_sections(self) -> list[PnachSection]:
         return [
             item.data(0, SECTION_DATA_ROLE)
@@ -339,8 +388,11 @@ class CheatPickerDialog(QDialog):
         overwrite = False
         while True:
             try:
-                target = install_pnach(self._cheats_folder, self._game.crc, content, overwrite=overwrite)
-                self.status_label.setText(f"Installed to {target}")
+                target, backup = install_pnach(self._cheats_folder, self._game.crc, content, overwrite=overwrite)
+                if backup:
+                    self.status_label.setText(f"Installed to {target} (previous version backed up to {backup.name})")
+                else:
+                    self.status_label.setText(f"Installed to {target}")
                 return
             except InstallConflict:
                 reply = QMessageBox.question(
