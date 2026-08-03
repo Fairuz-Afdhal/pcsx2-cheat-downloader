@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -75,7 +77,8 @@ class SettingsDialog(QDialog):
                 existing.add(folder)
 
     def result_settings(self) -> Settings:
-        return Settings(
+        return replace(
+            self._settings,
             cheats_folder=self.cheats_folder_edit.text().strip(),
             library_folders=[self.library_list.item(i).text() for i in range(self.library_list.count())],
         )

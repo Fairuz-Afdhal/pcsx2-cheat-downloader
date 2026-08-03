@@ -72,6 +72,24 @@ def library_folders_from_pcsx2_ini(ini_path: Path | None = None) -> list[str]:
     return []
 
 
+def pcsx2_cheats_enabled(ini_path: Path | None = None) -> bool | None:
+    """Read [EmuCore] EnableCheats from PCSX2.ini. Returns None if it can't be determined
+    (missing ini, missing key) - callers should treat that as 'unknown', not 'disabled'."""
+    candidates = [ini_path] if ini_path else _candidate_pcsx2_ini_paths()
+    for candidate in candidates:
+        if not candidate or not candidate.exists():
+            continue
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(candidate, encoding="utf-8")
+            value = parser.get("EmuCore", "EnableCheats", fallback=None)
+        except Exception:
+            continue
+        if value is not None:
+            return value.strip().lower() == "true"
+    return None
+
+
 def guess_default_cheats_folder() -> str:
     """Prefer the folder PCSX2.ini actually points at; fall back to common install paths."""
     from_ini = cheats_folder_from_pcsx2_ini()
@@ -92,6 +110,8 @@ def guess_default_cheats_folder() -> str:
 class Settings:
     cheats_folder: str = field(default_factory=guess_default_cheats_folder)
     library_folders: list[str] = field(default_factory=list)
+    main_window_geometry: str = ""  # base64-encoded QByteArray from QMainWindow.saveGeometry()
+    cheat_picker_splitter_sizes: list[int] = field(default_factory=list)
 
     @classmethod
     def load(cls, config_dir: Path | None = None) -> "Settings":
@@ -106,6 +126,8 @@ class Settings:
         return cls(
             cheats_folder=data.get("cheats_folder", guess_default_cheats_folder()),
             library_folders=data.get("library_folders", []),
+            main_window_geometry=data.get("main_window_geometry", ""),
+            cheat_picker_splitter_sizes=data.get("cheat_picker_splitter_sizes", []),
         )
 
     def save(self, config_dir: Path | None = None) -> None:
@@ -113,6 +135,13 @@ class Settings:
         config_dir.mkdir(parents=True, exist_ok=True)
         path = config_dir / "settings.json"
         path.write_text(
-            json.dumps({"cheats_folder": self.cheats_folder, "library_folders": self.library_folders}),
+            json.dumps(
+                {
+                    "cheats_folder": self.cheats_folder,
+                    "library_folders": self.library_folders,
+                    "main_window_geometry": self.main_window_geometry,
+                    "cheat_picker_splitter_sizes": self.cheat_picker_splitter_sizes,
+                }
+            ),
             encoding="utf-8",
         )

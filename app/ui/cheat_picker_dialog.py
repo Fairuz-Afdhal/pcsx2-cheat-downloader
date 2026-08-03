@@ -30,18 +30,21 @@ from app.core.gamehacking_source import (
 )
 from app.core.installer import InstallConflict, install_pnach
 from app.core.library_scanner import ScannedGame
+from app.core.settings import Settings
 from app.ui.worker import run_in_background
 
 SECTION_DATA_ROLE = Qt.UserRole
+DEFAULT_SPLITTER_SIZES = [260, 320, 340]
 
 
 class CheatPickerDialog(QDialog):
     """Search gamehacking.org for a scanned game, pick which cheats to keep, install as pnach."""
 
-    def __init__(self, game: ScannedGame, cheats_folder: Path, parent=None):
+    def __init__(self, game: ScannedGame, settings: Settings, parent=None):
         super().__init__(parent)
         self._game = game
-        self._cheats_folder = cheats_folder
+        self._settings = settings
+        self._cheats_folder = Path(settings.cheats_folder)
         self._current_export: GHExport | None = None
         self._threads = []  # keep background threads alive until they finish
 
@@ -52,6 +55,7 @@ class CheatPickerDialog(QDialog):
 
         search_row = QHBoxLayout()
         self.search_edit = QLineEdit(game.guessed_title)
+        self.search_edit.returnPressed.connect(self._run_search)
         self.search_btn = QPushButton("Search gamehacking.org")
         self.search_btn.clicked.connect(self._run_search)
         search_row.addWidget(self.search_edit)
@@ -64,16 +68,21 @@ class CheatPickerDialog(QDialog):
         self.show_all_regions_check.stateChanged.connect(self._run_search)
         layout.addWidget(self.show_all_regions_check)
 
-        splitter = QSplitter()
+        self.splitter = QSplitter()
 
         self.results_list = QListWidget()
         self.results_list.currentRowChanged.connect(self._on_result_selected)
-        splitter.addWidget(self.results_list)
+        self.splitter.addWidget(self.results_list)
 
         sections_panel = QWidget()
         sections_layout = QVBoxLayout(sections_panel)
         self.info_label = QLabel("")
         sections_layout.addWidget(self.info_label)
+
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("Filter cheats by name…")
+        self.filter_edit.textChanged.connect(self._apply_filter)
+        sections_layout.addWidget(self.filter_edit)
 
         tree_btn_row = QHBoxLayout()
         select_all_btn = QPushButton("All")
@@ -93,16 +102,25 @@ class CheatPickerDialog(QDialog):
         self.sections_tree = QTreeWidget()
         self.sections_tree.setHeaderHidden(True)
         self.sections_tree.itemChanged.connect(self._on_tree_item_changed)
-        sections_layout.addWidget(self.sections_tree)
-        splitter.addWidget(sections_panel)
+        self.sections_tree.currentItemChanged.connect(self._on_current_item_changed)
+        sections_layout.addWidget(self.sections_tree, 1)
+
+        sections_layout.addWidget(QLabel("Selected cheat's raw patch:"))
+        self.detail_view = QPlainTextEdit()
+        self.detail_view.setReadOnly(True)
+        self.detail_view.setMaximumHeight(120)
+        self.detail_view.setPlaceholderText("Click a cheat to preview just that one here…")
+        sections_layout.addWidget(self.detail_view)
+
+        self.splitter.addWidget(sections_panel)
 
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setPlaceholderText("Selected cheats will be previewed here as pnach…")
-        splitter.addWidget(self.preview)
+        self.splitter.addWidget(self.preview)
 
-        splitter.setSizes([260, 320, 340])
-        layout.addWidget(splitter, 1)
+        self.splitter.setSizes(settings.cheat_picker_splitter_sizes or DEFAULT_SPLITTER_SIZES)
+        layout.addWidget(self.splitter, 1)
 
         self.status_label = QLabel(f"Detected CRC: {game.crc or '(unknown - cannot install without a CRC)'}")
         layout.addWidget(self.status_label)
@@ -119,6 +137,10 @@ class CheatPickerDialog(QDialog):
         layout.addLayout(button_row)
 
         self._run_search()
+
+    def closeEvent(self, event) -> None:
+        self._settings.cheat_picker_splitter_sizes = self.splitter.sizes()
+        super().closeEvent(event)
 
     def _run_search(self) -> None:
         query = self.search_edit.text().strip()
@@ -203,11 +225,43 @@ class CheatPickerDialog(QDialog):
 
     def _clear_sections_panel(self) -> None:
         self._current_export = None
+        self.filter_edit.clear()
         self.sections_tree.blockSignals(True)
         self.sections_tree.clear()
         self.sections_tree.blockSignals(False)
         self.preview.setPlainText("")
+        self.detail_view.setPlainText("")
         self.info_label.setText("")
+
+    def _apply_filter(self, text: str) -> None:
+        text = text.strip().lower()
+        for i in range(self.sections_tree.topLevelItemCount()):
+            group_item = self.sections_tree.topLevelItem(i)
+            if not text:
+                group_item.setHidden(False)
+                group_item.setExpanded(False)
+                for j in range(group_item.childCount()):
+                    group_item.child(j).setHidden(False)
+                continue
+            group_matches = text in group_item.text(0).lower()
+            any_visible = False
+            for j in range(group_item.childCount()):
+                leaf_item = group_item.child(j)
+                visible = group_matches or text in leaf_item.text(0).lower()
+                leaf_item.setHidden(not visible)
+                any_visible = any_visible or visible
+            group_item.setHidden(not any_visible)
+            group_item.setExpanded(any_visible)
+
+    def _on_current_item_changed(self, current: QTreeWidgetItem | None, previous) -> None:
+        if current is None:
+            self.detail_view.setPlainText("")
+            return
+        section = current.data(0, SECTION_DATA_ROLE)
+        if section is None:
+            self.detail_view.setPlainText("(this entry has multiple cheats - expand it and select one)")
+        else:
+            self.detail_view.setPlainText(section.body)
 
     def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         self.sections_tree.blockSignals(True)

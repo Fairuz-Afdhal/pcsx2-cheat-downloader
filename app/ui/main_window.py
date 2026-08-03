@@ -1,8 +1,12 @@
+import base64
 from pathlib import Path
 
+from PySide6.QtCore import QByteArray, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -15,11 +19,11 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.library_scanner import ScannedGame, scan_library_folders
-from app.core.settings import Settings
+from app.core.settings import Settings, pcsx2_cheats_enabled
 from app.ui.cheat_picker_dialog import CheatPickerDialog
 from app.ui.settings_dialog import SettingsDialog
 
-COL_TITLE, COL_SERIAL, COL_CRC, COL_PATH = range(4)
+COL_TITLE, COL_SERIAL, COL_CRC, COL_INSTALLED, COL_PATH = range(5)
 
 
 class MainWindow(QMainWindow):
@@ -32,18 +36,32 @@ class MainWindow(QMainWindow):
         self._games: list[ScannedGame] = []
 
         self._build_ui()
+        self._restore_geometry()
+        self._refresh_cheats_enabled_banner()
 
     def _build_ui(self) -> None:
         toolbar = QToolBar()
         self.addToolBar(toolbar)
         toolbar.addAction("Settings", self._open_settings)
         toolbar.addAction("Scan Library", self._scan_library)
+        toolbar.addAction("Open Cheats Folder", self._open_cheats_folder)
 
         central = QWidget()
         layout = QVBoxLayout(central)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Title", "Serial", "CRC", "Path"])
+        self.cheats_disabled_banner = QLabel(
+            "⚠ PCSX2 has cheats disabled (EnableCheats=false) - installed cheats won't run "
+            "until you enable them in PCSX2: System > Enable Cheats"
+        )
+        self.cheats_disabled_banner.setStyleSheet(
+            "background-color: #7a5b00; color: white; padding: 6px; border-radius: 3px;"
+        )
+        self.cheats_disabled_banner.setWordWrap(True)
+        self.cheats_disabled_banner.setVisible(False)
+        layout.addWidget(self.cheats_disabled_banner)
+
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Title", "Serial", "CRC", "Installed", "Path"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.horizontalHeader().setSectionResizeMode(COL_TITLE, QHeaderView.Stretch)
@@ -60,12 +78,37 @@ class MainWindow(QMainWindow):
         if self.settings.cheats_folder:
             self.statusBar().showMessage(f"Cheats folder: {self.settings.cheats_folder}")
 
+    def _restore_geometry(self) -> None:
+        if not self.settings.main_window_geometry:
+            return
+        try:
+            self.restoreGeometry(QByteArray(base64.b64decode(self.settings.main_window_geometry)))
+        except Exception:
+            pass
+
+    def closeEvent(self, event) -> None:
+        self.settings.main_window_geometry = base64.b64encode(bytes(self.saveGeometry())).decode("ascii")
+        self.settings.save()
+        super().closeEvent(event)
+
+    def _refresh_cheats_enabled_banner(self) -> None:
+        self.cheats_disabled_banner.setVisible(pcsx2_cheats_enabled() is False)
+
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec():
             self.settings = dialog.result_settings()
             self.settings.save()
             self.statusBar().showMessage(f"Cheats folder: {self.settings.cheats_folder}")
+            self._refresh_installed_column()
+
+    def _open_cheats_folder(self) -> None:
+        if not self.settings.cheats_folder:
+            QMessageBox.information(self, "No cheats folder set", "Set your PCSX2 cheats folder in Settings first.")
+            return
+        folder = Path(self.settings.cheats_folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _scan_library(self) -> None:
         folders = [Path(f) for f in self.settings.library_folders]
@@ -75,6 +118,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Scanning library…")
         self._games = scan_library_folders(folders)
         self._populate_table()
+        self._refresh_cheats_enabled_banner()
         self.statusBar().showMessage(f"Found {len(self._games)} game(s)")
 
     def _populate_table(self) -> None:
@@ -83,7 +127,17 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, COL_TITLE, QTableWidgetItem(game.guessed_title))
             self.table.setItem(row, COL_SERIAL, QTableWidgetItem(game.serial or "(unknown)"))
             self.table.setItem(row, COL_CRC, QTableWidgetItem(game.crc or "(unknown)"))
+            self.table.setItem(row, COL_INSTALLED, QTableWidgetItem(self._installed_marker(game)))
             self.table.setItem(row, COL_PATH, QTableWidgetItem(str(game.path)))
+
+    def _installed_marker(self, game: ScannedGame) -> str:
+        if not game.crc or not self.settings.cheats_folder:
+            return ""
+        return "✓" if (Path(self.settings.cheats_folder) / f"{game.crc}.pnach").exists() else ""
+
+    def _refresh_installed_column(self) -> None:
+        for row, game in enumerate(self._games):
+            self.table.setItem(row, COL_INSTALLED, QTableWidgetItem(self._installed_marker(game)))
 
     def _open_picker_for_selected_row(self) -> None:
         row = self.table.currentRow()
@@ -101,5 +155,7 @@ class MainWindow(QMainWindow):
                 "cheat file can't be installed for it (PCSX2 needs the CRC to name the file).",
             )
             return
-        dialog = CheatPickerDialog(game, Path(self.settings.cheats_folder), self)
+        dialog = CheatPickerDialog(game, self.settings, self)
         dialog.exec()
+        self.settings.save()
+        self._refresh_installed_column()
