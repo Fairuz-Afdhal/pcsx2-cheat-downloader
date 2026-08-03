@@ -1,8 +1,8 @@
 import base64
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QByteArray, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -25,6 +25,9 @@ from app.ui.cheat_picker_dialog import CheatPickerDialog
 from app.ui.settings_dialog import SettingsDialog
 
 COL_TITLE, COL_SERIAL, COL_CRC, COL_INSTALLED, COL_PATH = range(5)
+GAME_DATA_ROLE = Qt.UserRole
+INSTALLED_COLOR = QColor(72, 199, 116)
+NOT_INSTALLED_COLOR = QColor(140, 140, 140)
 
 
 class MainWindow(QMainWindow):
@@ -62,11 +65,20 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.cheats_disabled_banner)
 
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Title", "Serial", "CRC", "Installed", "Path"])
+        self.table.setHorizontalHeaderLabels(["Title", "Serial", "CRC", "Installed", "File"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.horizontalHeader().setSectionResizeMode(COL_TITLE, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(COL_PATH, QHeaderView.Stretch)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSortingEnabled(True)
+
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(COL_TITLE, QHeaderView.Interactive)
+        header.setSectionResizeMode(COL_SERIAL, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(COL_CRC, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(COL_INSTALLED, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(COL_PATH, QHeaderView.Stretch)
+        self.table.setColumnWidth(COL_TITLE, 260)
+
         self.table.doubleClicked.connect(self._open_picker_for_selected_row)
         layout.addWidget(self.table)
 
@@ -125,28 +137,52 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Found {len(self._games)} game(s)")
 
     def _populate_table(self) -> None:
+        self.table.setSortingEnabled(False)
         self.table.setRowCount(len(self._games))
         for row, game in enumerate(self._games):
-            self.table.setItem(row, COL_TITLE, QTableWidgetItem(game.guessed_title))
-            self.table.setItem(row, COL_SERIAL, QTableWidgetItem(game.serial or "(unknown)"))
-            self.table.setItem(row, COL_CRC, QTableWidgetItem(game.crc or "(unknown)"))
-            self.table.setItem(row, COL_INSTALLED, QTableWidgetItem(self._installed_marker(game)))
-            self.table.setItem(row, COL_PATH, QTableWidgetItem(str(game.path)))
+            title_item = QTableWidgetItem(game.guessed_title)
+            title_item.setData(GAME_DATA_ROLE, game)
+            self.table.setItem(row, COL_TITLE, title_item)
 
-    def _installed_marker(self, game: ScannedGame) -> str:
-        if not game.crc or not self.settings.cheats_folder:
-            return ""
-        return "✓" if (Path(self.settings.cheats_folder) / f"{game.crc}.pnach").exists() else ""
+            self.table.setItem(row, COL_SERIAL, self._centered_item(game.serial or "(unknown)"))
+            self.table.setItem(row, COL_CRC, self._centered_item(game.crc or "(unknown)"))
+            self.table.setItem(row, COL_INSTALLED, self._installed_item(game))
+
+            path_item = QTableWidgetItem(game.path.name)
+            path_item.setToolTip(str(game.path))
+            self.table.setItem(row, COL_PATH, path_item)
+        self.table.setSortingEnabled(True)
+
+    def _centered_item(self, text: str) -> QTableWidgetItem:
+        item = QTableWidgetItem(text)
+        item.setTextAlignment(Qt.AlignCenter)
+        return item
+
+    def _installed_item(self, game: ScannedGame) -> QTableWidgetItem:
+        installed = bool(game.crc and self.settings.cheats_folder and self._pnach_path(game).exists())
+        item = QTableWidgetItem("✓ Yes" if installed else "– No")
+        item.setTextAlignment(Qt.AlignCenter)
+        item.setForeground(INSTALLED_COLOR if installed else NOT_INSTALLED_COLOR)
+        return item
+
+    def _pnach_path(self, game: ScannedGame) -> Path:
+        return Path(self.settings.cheats_folder) / f"{game.crc}.pnach"
 
     def _refresh_installed_column(self) -> None:
-        for row, game in enumerate(self._games):
-            self.table.setItem(row, COL_INSTALLED, QTableWidgetItem(self._installed_marker(game)))
+        for row in range(self.table.rowCount()):
+            game = self.table.item(row, COL_TITLE).data(GAME_DATA_ROLE)
+            self.table.setItem(row, COL_INSTALLED, self._installed_item(game))
+
+    def _selected_game(self) -> ScannedGame | None:
+        row = self.table.currentRow()
+        if row < 0:
+            return None
+        return self.table.item(row, COL_TITLE).data(GAME_DATA_ROLE)
 
     def _open_picker_for_selected_row(self) -> None:
-        row = self.table.currentRow()
-        if row < 0 or row >= len(self._games):
+        game = self._selected_game()
+        if game is None:
             return
-        game = self._games[row]
         if not self.settings.cheats_folder:
             QMessageBox.warning(self, "No cheats folder set", "Set your PCSX2 cheats folder in Settings first.")
             return
