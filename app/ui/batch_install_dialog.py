@@ -168,7 +168,7 @@ class BatchInstallDialog(QDialog):
             export, selected = data
             content = build_pnach(export.title, selected)
             try:
-                install_pnach(self._cheats_folder, game.crc, content, overwrite=overwrite)
+                install_pnach(self._cheats_folder, game.serial, game.crc, content, overwrite=overwrite)
                 installed += 1
                 self.table.setItem(row, COL_STATUS, QTableWidgetItem("Installed"))
             except InstallConflict:

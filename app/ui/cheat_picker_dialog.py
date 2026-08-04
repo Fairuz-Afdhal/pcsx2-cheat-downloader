@@ -28,7 +28,7 @@ from app.core.gamehacking_source import (
     group_sections,
     search_games,
 )
-from app.core.installer import InstallConflict, install_pnach
+from app.core.installer import InstallConflict, install_pnach, pnach_filename
 from app.core.library_scanner import ScannedGame
 from app.core.settings import Settings
 from app.ui.worker import run_in_background
@@ -391,7 +391,9 @@ class CheatPickerDialog(QDialog):
         overwrite = False
         while True:
             try:
-                target, backup = install_pnach(self._cheats_folder, self._game.crc, content, overwrite=overwrite)
+                target, backup = install_pnach(
+                    self._cheats_folder, self._game.serial, self._game.crc, content, overwrite=overwrite
+                )
                 if backup:
                     self.status_label.setText(f"Installed to {target} (previous version backed up to {backup.name})")
                 else:
@@ -401,7 +403,8 @@ class CheatPickerDialog(QDialog):
                 reply = QMessageBox.question(
                     self,
                     "File exists",
-                    f"{self._game.crc}.pnach already exists in the cheats folder. Overwrite it?",
+                    f"{pnach_filename(self._game.serial, self._game.crc)} already exists in the cheats folder. "
+                    "Overwrite it?",
                 )
                 if reply != QMessageBox.Yes:
                     self.status_label.setText("Install cancelled")

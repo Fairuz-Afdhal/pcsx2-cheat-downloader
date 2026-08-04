@@ -72,24 +72,6 @@ def library_folders_from_pcsx2_ini(ini_path: Path | None = None) -> list[str]:
     return []
 
 
-def pcsx2_cheats_enabled(ini_path: Path | None = None) -> bool | None:
-    """Read [EmuCore] EnableCheats from PCSX2.ini. Returns None if it can't be determined
-    (missing ini, missing key) - callers should treat that as 'unknown', not 'disabled'."""
-    candidates = [ini_path] if ini_path else _candidate_pcsx2_ini_paths()
-    for candidate in candidates:
-        if not candidate or not candidate.exists():
-            continue
-        parser = configparser.ConfigParser()
-        try:
-            parser.read(candidate, encoding="utf-8")
-            value = parser.get("EmuCore", "EnableCheats", fallback=None)
-        except Exception:
-            continue
-        if value is not None:
-            return value.strip().lower() == "true"
-    return None
-
-
 def guess_default_cheats_folder() -> str:
     """Prefer the folder PCSX2.ini actually points at; fall back to common install paths."""
     from_ini = cheats_folder_from_pcsx2_ini()

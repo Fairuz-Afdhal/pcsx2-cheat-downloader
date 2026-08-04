@@ -22,10 +22,10 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.gamehacking_cache import load_gamehacking_cache, save_gamehacking_cache
-from app.core.installer import uninstall_pnach
+from app.core.installer import pnach_filename, uninstall_pnach
 from app.core.library_scanner import ScannedGame, scan_library_folders
 from app.core.scan_cache import load_scan_cache, save_scan_cache
-from app.core.settings import Settings, pcsx2_cheats_enabled
+from app.core.settings import Settings
 from app.ui.batch_install_dialog import BatchInstallDialog
 from app.ui.cheat_picker_dialog import CheatPickerDialog
 from app.ui.settings_dialog import SettingsDialog
@@ -49,7 +49,6 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._restore_geometry()
-        self._refresh_cheats_enabled_banner()
 
     def _build_ui(self) -> None:
         toolbar = QToolBar()
@@ -60,17 +59,6 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         layout = QVBoxLayout(central)
-
-        self.cheats_disabled_banner = QLabel(
-            "⚠ PCSX2 has cheats disabled (EnableCheats=false) - installed cheats won't run "
-            "until you enable them in PCSX2: System > Enable Cheats"
-        )
-        self.cheats_disabled_banner.setStyleSheet(
-            "background-color: #7a5b00; color: white; padding: 6px; border-radius: 3px;"
-        )
-        self.cheats_disabled_banner.setWordWrap(True)
-        self.cheats_disabled_banner.setVisible(False)
-        layout.addWidget(self.cheats_disabled_banner)
 
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Title", "Serial", "CRC", "Installed", "File"])
@@ -129,9 +117,6 @@ class MainWindow(QMainWindow):
         save_gamehacking_cache(self._gh_cache)
         super().closeEvent(event)
 
-    def _refresh_cheats_enabled_banner(self) -> None:
-        self.cheats_disabled_banner.setVisible(pcsx2_cheats_enabled() is False)
-
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec():
@@ -158,7 +143,6 @@ class MainWindow(QMainWindow):
         self._games = scan_library_folders(folders, cache, self.settings.chdman_path)
         save_scan_cache(cache)
         self._populate_table()
-        self._refresh_cheats_enabled_banner()
         self.statusBar().showMessage(f"Found {len(self._games)} game(s)")
 
     def _populate_table(self) -> None:
@@ -192,7 +176,7 @@ class MainWindow(QMainWindow):
         return item
 
     def _pnach_path(self, game: ScannedGame) -> Path:
-        return Path(self.settings.cheats_folder) / f"{game.crc}.pnach"
+        return Path(self.settings.cheats_folder) / pnach_filename(game.serial, game.crc)
 
     def _refresh_installed_column(self) -> None:
         for row in range(self.table.rowCount()):
@@ -277,7 +261,7 @@ class MainWindow(QMainWindow):
             return
         removed = 0
         for game in games:
-            if uninstall_pnach(Path(self.settings.cheats_folder), game.crc) is not None:
+            if uninstall_pnach(Path(self.settings.cheats_folder), game.serial, game.crc) is not None:
                 removed += 1
         self._refresh_installed_column()
         self._update_action_buttons()
